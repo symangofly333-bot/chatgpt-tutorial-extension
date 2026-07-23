@@ -5,14 +5,32 @@ if (!window.__cgptTutorialInjected) {
   // 요소가 실제로 화면(뷰포트) 안에 보이는지 확인합니다.
   function isVisibleInViewport(el) {
     const rect = el.getBoundingClientRect();
-    return (
+    const inViewport =
       rect.width > 0 &&
       rect.height > 0 &&
       rect.bottom > 0 &&
       rect.right > 0 &&
       rect.top < window.innerHeight &&
-      rect.left < window.innerWidth
+      rect.left < window.innerWidth;
+    if (!inViewport) return false;
+    // 좌표는 있지만 실제로는 안 보이는 요소(접힌 사이드바 안에 가려진 항목 등)를 걸러냅니다.
+    // 요소의 중심점 위에 실제로 어떤 요소가 있는지 확인합니다.
+    // 이때 우리 오버레이(말풍선)가 위를 덮고 있으면 검사를 방해하므로 잠시 무시합니다.
+    tt.style.pointerEvents = "none";
+    const hit = document.elementFromPoint(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2
     );
+    tt.style.pointerEvents = "auto";
+    if (!hit) return false;
+    if (el.contains(hit) || hit.contains(el)) return true;
+    // 입력창 위의 투명 장식처럼, 가까운 친척 요소가 겹쳐있는 경우는 보이는 것으로 인정합니다.
+    // (3단계 위 조상까지만 확인 — 멀리 떨어진 요소가 덮은 경우는 "가려짐"으로 판정)
+    let parent = el.parentElement;
+    for (let i = 0; i < 3 && parent; i++, parent = parent.parentElement) {
+      if (parent.contains(hit)) return true;
+    }
+    return false;
   }
 
   // 후보 선택자 목록 중, 화면에 실제로 보이는 첫 번째 요소를 찾습니다.
@@ -82,6 +100,15 @@ if (!window.__cgptTutorialInjected) {
     return closestMenu;
   }
 
+  // 프롬프트 입력창 옆의 + 버튼을 찾습니다.
+  function findComposerPlusButton() {
+    return queryFirstVisible([
+      '[data-testid="composer-plus-btn"]',
+      'button[aria-label*="Add" i]',
+      'form button[aria-haspopup]'
+    ]);
+  }
+
   // 순서대로 안내할 단계입니다.
   // find: 그 단계에서 가리킬 요소를 찾는 함수 (못 찾으면 null 반환 → 화살표 숨김)
   // text: 화살표 옆에 보여줄 설명 문구
@@ -92,7 +119,9 @@ if (!window.__cgptTutorialInjected) {
     },
     {
       find: () => queryFirstVisible(['[data-testid="send-button"]', 'button[aria-label*="Send" i]']),
-      text: "Once you're done typing, click this button to send it."
+      text: "Once you're done typing, click this button to send it.",
+      // 전송 버튼은 프롬프트를 입력해야 나타나므로, 나타날 때까지 숨어서 기다립니다.
+      waitWhenMissing: true
     },
     {
       find: findFirstHistoryItem,
@@ -109,6 +138,8 @@ if (!window.__cgptTutorialInjected) {
       text: "From here, you can pin a chat or rename its title.",
       // 메뉴가 아직 안 열려 있으면 중앙에 뜨지 않고, 숨은 채로 메뉴가 열리기를 기다립니다.
       waitWhenMissing: true,
+      // 직전 단계(4번)는 "메뉴가 열리면 자동 진행" 조건이 이미 충족된 상태라 Back을 잠급니다.
+      noBack: true,
       // 메뉴가 열려 있다가 닫히면(아무 곳이나 클릭 등) 자동으로 다음 단계로 넘어갑니다.
       // ChatGPT 메뉴가 열려 있는 동안은 바깥 클릭을 메뉴 닫기에 먼저 써버려서,
       // Next 버튼 첫 클릭이 전달되지 않는 문제를 이렇게 해결합니다.
@@ -121,13 +152,91 @@ if (!window.__cgptTutorialInjected) {
     {
       find: () => queryFirstVisible(['a[href^="/images"]']),
       text: "Here you can create and edit images with AI. Try generating one in a style you like."
+    },
+    {
+      find: () => queryFirstVisible(['a[href^="/library"]']),
+      text: "This is your Library. Images and files from your chats are collected here."
+    },
+    {
+      find: () => queryFirstVisible(['a[href^="/projects"]', '[data-testid="sidebar-item-projects"]']),
+      text: "Projects let you group related chats and files together in one place."
+    },
+    {
+      find: () => queryFirstVisible(['a[href^="/plugins"]', 'a[href^="/apps"]', '[data-testid="sidebar-item-plugins"]']),
+      text: "Browse Plugins here to connect extra tools and add new features to ChatGPT."
+    },
+    {
+      find: () => queryFirstVisible(['a[href^="/codex"]', '[data-testid="sidebar-item-codex"]']),
+      text: "Codex is ChatGPT's coding assistant. It helps you write and fix code."
+    },
+    {
+      // New chat으로 돌아가기. 이미 채팅 화면이라 + 버튼이 보이면 자동으로 다음 단계로 넘어갑니다.
+      find: () => queryFirstVisible(['a[data-sidebar-item="true"][href="/"]', 'a[href="/"]']),
+      text: "Almost done! Click New chat to return to the start screen.",
+      advanceWhen: () => !!findComposerPlusButton()
+    },
+    {
+      find: findComposerPlusButton,
+      text: "Click this plus button to see more: add photos & files, create images, search the web, and run deep research.",
+      // + 버튼이 나타날 때까지 숨어서 기다립니다.
+      waitWhenMissing: true,
+      // 사용자가 + 버튼을 실제로 클릭하는 순간 다음 단계로 넘어갑니다.
+      advanceOnClick: true,
+      // 직전 단계(11번)는 "+ 버튼이 보이면 자동 진행" 조건이 이미 충족된 상태라 Back을 잠급니다.
+      noBack: true
+    },
+    {
+      // 13번: 왼쪽 아래 계정(Upgrade) 영역
+      find: () => queryFirstVisible([
+        '[data-testid="accounts-profile-button"]',
+        'button[aria-label*="profile" i]',
+        'button[aria-label*="account" i]'
+      ]),
+      text: "Click your account area at the bottom left to open the account menu.",
+      // 직전 단계에서 열려있던 팝업이 먼저 닫힌 뒤, 새로 메뉴가 열리면 다음으로 넘어갑니다.
+      advanceWhen: () => {
+        const open = !!queryFirstVisible(['[role="menu"]']);
+        if (!open) menuWasClosedInStep = true;
+        return menuWasClosedInStep && open;
+      }
+    },
+    {
+      // 14번: 계정 메뉴에서 Settings 클릭 안내
+      find: () => queryFirstVisible(['[role="menu"]']),
+      text: "Click \"Settings\" in this menu.",
+      waitWhenMissing: true,
+      // 설정 창(dialog)이 열리면 자동으로 다음 단계로 넘어갑니다.
+      advanceWhen: () => !!queryFirstVisible(['[role="dialog"]'])
+    },
+    {
+      // 15번: Personalization 설명
+      find: () => queryFirstVisible([
+        '[role="dialog"] [data-testid*="personalization" i]',
+        '[role="dialog"] button[aria-label*="Personalization" i]'
+      ]),
+      text: "Personalization lets you tell ChatGPT about yourself, so its replies fit you better.",
+      // 설정 창이 아직 안 열려 있으면 중앙에 뜨지 않고, 열릴 때까지 숨어서 기다립니다.
+      waitWhenMissing: true,
+      // 직전 단계(14번)는 "설정 창이 열리면 자동 진행" 조건이 이미 충족된 상태라,
+      // Back으로 돌아가도 즉시 다시 이 단계로 튕겨 돌아옵니다. 그래서 Back을 잠급니다.
+      noBack: true
+    },
+    {
+      // 16번: Data controls 설명
+      find: () => queryFirstVisible([
+        '[role="dialog"] [data-testid*="data-control" i]',
+        '[role="dialog"] button[aria-label*="Data controls" i]'
+      ]),
+      text: "Data controls let you manage your chat history and how your data is used.",
+      waitWhenMissing: true
     }
   ];
 
   let currentStepIndex = 0;
   let timerId = null;
-  // 현재 단계에서 메뉴가 한 번이라도 열렸는지 기억합니다. (단계가 바뀌면 초기화)
+  // 현재 단계에서 메뉴가 한 번이라도 열렸는지/닫혔는지 기억합니다. (단계가 바뀌면 초기화)
   let menuWasOpenInStep = false;
+  let menuWasClosedInStep = false;
 
   // ChatGPT 페이지 스타일과 우리 UI 스타일이 서로 섞이지 않도록,
   // 별도의 격리된 공간(Shadow DOM)을 만들어서 그 안에만 그림을 그립니다.
@@ -257,14 +366,18 @@ if (!window.__cgptTutorialInjected) {
   // [확인 버튼 없이] 현재 단계 내용을 화면 문구에 반영합니다.
   function renderStep() {
     menuWasOpenInStep = false;
+    menuWasClosedInStep = false;
     const step = STEPS[currentStepIndex];
     textEl.textContent = step.text;
     indicatorEl.textContent = `${currentStepIndex + 1} / ${STEPS.length}`;
-    prevBtn.disabled = currentStepIndex === 0;
+    prevBtn.disabled = currentStepIndex === 0 || !!step.noBack;
     nextBtn.textContent = currentStepIndex === STEPS.length - 1 ? "Done" : "Next";
   }
 
+  let finished = false;
+
   function finishTutorial() {
+    finished = true;
     clearTimeout(timerId);
     host.remove();
   }
@@ -273,6 +386,7 @@ if (!window.__cgptTutorialInjected) {
     if (currentStepIndex < STEPS.length - 1) {
       currentStepIndex++;
       renderStep();
+      updateOverlay(); // 다음 tick(최대 0.1초)을 기다리지 않고 즉시 새 위치로 이동
     } else {
       finishTutorial();
     }
@@ -282,18 +396,49 @@ if (!window.__cgptTutorialInjected) {
     if (currentStepIndex > 0) {
       currentStepIndex--;
       renderStep();
+      updateOverlay();
     }
   });
 
-  // 0.1초마다 대상 버튼을 다시 찾아서 위치를 갱신합니다.
-  // 스크롤/창 크기 변경을 따라가기에 충분하면서, 매 프레임 검색보다 훨씬 가볍습니다.
-  function tick() {
+  // 우리 말풍선을 클릭했을 때 그 클릭이 ChatGPT 페이지에도 전달되면,
+  // 열려있는 메뉴/설정 창이 "바깥 클릭"으로 오해하고 닫혀버립니다. 그래서 전달을 차단합니다.
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "touchstart"]) {
+    host.addEventListener(type, (e) => e.stopPropagation());
+  }
+
+  // 사용자가 대상(예: + 버튼)을 실제로 클릭하는 순간을 감지해 다음 단계로 넘어갑니다.
+  // (클릭으로 열리는 팝업의 모양이 제각각이라, 팝업 감지 대신 클릭 자체를 감지합니다)
+  document.addEventListener("pointerdown", (e) => {
+    if (finished) return;
+    const step = STEPS[currentStepIndex];
+    if (!step.advanceOnClick) return;
+    const target = step.find();
+    if (!target) return;
+    const r = target.getBoundingClientRect();
+    if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+      if (currentStepIndex < STEPS.length - 1) {
+        currentStepIndex++;
+        renderStep();
+      } else {
+        finishTutorial();
+      }
+    }
+  }, true);
+
+  // 현재 단계의 대상을 찾아 오버레이 위치를 갱신합니다. (자동 진행 조건도 여기서 확인)
+  function updateOverlay() {
     let step = STEPS[currentStepIndex];
     // 이 단계에 자동 진행 조건이 있고 그 조건이 충족되면(예: 메뉴가 열림), 다음 단계로 넘어갑니다.
-    if (step.advanceWhen && step.advanceWhen() && currentStepIndex < STEPS.length - 1) {
-      currentStepIndex++;
-      renderStep();
-      step = STEPS[currentStepIndex];
+    // 마지막 단계라면 튜토리얼을 종료합니다.
+    if (step.advanceWhen && step.advanceWhen()) {
+      if (currentStepIndex < STEPS.length - 1) {
+        currentStepIndex++;
+        renderStep();
+        step = STEPS[currentStepIndex];
+      } else {
+        finishTutorial();
+        return;
+      }
     }
     const target = step.find();
     if (target) {
@@ -310,6 +455,12 @@ if (!window.__cgptTutorialInjected) {
       hl.style.display = "none";
       positionFallback();
     }
+  }
+
+  // 0.1초마다 오버레이를 갱신합니다. 튜토리얼이 끝나면 반복을 멈춥니다.
+  function tick() {
+    if (finished) return;
+    updateOverlay();
     timerId = setTimeout(tick, 100);
   }
 
