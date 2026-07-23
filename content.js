@@ -2,13 +2,25 @@
 if (!window.__cgptTutorialInjected) {
   window.__cgptTutorialInjected = true;
 
-  // 후보 선택자 목록 중, 화면에 실제로 보이는(크기가 0이 아닌) 첫 번째 요소를 찾습니다.
+  // 요소가 실제로 화면(뷰포트) 안에 보이는지 확인합니다.
+  function isVisibleInViewport(el) {
+    const rect = el.getBoundingClientRect();
+    return (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.bottom > 0 &&
+      rect.right > 0 &&
+      rect.top < window.innerHeight &&
+      rect.left < window.innerWidth
+    );
+  }
+
+  // 후보 선택자 목록 중, 화면에 실제로 보이는 첫 번째 요소를 찾습니다.
+  // (같은 선택자에 해당하는 요소가 여러 개일 때, 숨겨진 것은 건너뜁니다)
   function queryFirstVisible(selectors) {
     for (const selector of selectors) {
-      const el = document.querySelector(selector);
-      if (el) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) return el;
+      for (const el of document.querySelectorAll(selector)) {
+        if (isVisibleInViewport(el)) return el;
       }
     }
     return null;
@@ -17,7 +29,7 @@ if (!window.__cgptTutorialInjected) {
   // 왼쪽 사이드바 "Recents" 아래의 첫 번째 대화 항목을 찾습니다.
   // 실제 대화 링크는 href가 "/c/..." 형태로 시작합니다 (New chat 같은 메뉴는 제외됨).
   function findFirstHistoryItem() {
-    return document.querySelector('a[data-sidebar-item="true"][href^="/c/"]');
+    return queryFirstVisible(['a[data-sidebar-item="true"][href^="/c/"]']);
   }
 
   // "점 3개" 버튼이 나타날 위치(항목의 오른쪽 끝)를 가상 사각형으로 반환합니다.
@@ -28,7 +40,7 @@ if (!window.__cgptTutorialInjected) {
     if (!item) return null;
     const rect = item.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return null;
-    const size = Math.min(rect.height - 4, 28);
+    const size = Math.max(8, Math.min(rect.height - 4, 28));
     const virtualRect = {
       top: rect.top + (rect.height - size) / 2,
       left: rect.right - size - 6,
@@ -40,17 +52,34 @@ if (!window.__cgptTutorialInjected) {
     return { getBoundingClientRect: () => virtualRect };
   }
 
-  // 사이드바 메뉴 중 텍스트가 정확히 일치하는 항목(예: "이미지")을 찾습니다.
-  function findSidebarItemByText(labels) {
-    const candidates = document.querySelectorAll('a, button');
-    for (const el of candidates) {
-      const label = el.textContent.trim();
-      if (labels.includes(label)) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) return el;
+  // 점 3개 버튼 위치와 가장 가까운 팝업 메뉴를 찾습니다.
+  // (계정 메뉴 등 다른 [role="menu"]가 열려 있어도 엉뚱한 메뉴를 가리키지 않도록)
+  function findHistoryOptionsMenu() {
+    const anchor = findHistoryItemOptionsButton();
+    if (!anchor) return null;
+
+    const anchorRect = anchor.getBoundingClientRect();
+    const anchorX = anchorRect.left + anchorRect.width / 2;
+    const anchorY = anchorRect.top + anchorRect.height / 2;
+
+    let closestMenu = null;
+    let closestDistance = Infinity;
+
+    for (const menu of document.querySelectorAll('[role="menu"]')) {
+      if (!isVisibleInViewport(menu)) continue;
+
+      const rect = menu.getBoundingClientRect();
+      const menuX = rect.left + rect.width / 2;
+      const menuY = rect.top + rect.height / 2;
+      const distance = Math.hypot(menuX - anchorX, menuY - anchorY);
+
+      if (distance < closestDistance) {
+        closestDistance = distance;
+        closestMenu = menu;
       }
     }
-    return null;
+
+    return closestMenu;
   }
 
   // 순서대로 안내할 단계입니다.
@@ -74,17 +103,17 @@ if (!window.__cgptTutorialInjected) {
       text: "Hover over a chat and click the three-dot icon on the right."
     },
     {
-      find: () => queryFirstVisible(['[role="menu"]']),
+      find: findHistoryOptionsMenu,
       text: "From here, you can pin a chat or rename its title."
     },
     {
-      find: () => findSidebarItemByText(['Images', 'Image']),
+      find: () => queryFirstVisible(['a[href^="/images"]']),
       text: "Here you can create and edit images with AI. Try generating one in a style you like."
     }
   ];
 
   let currentStepIndex = 0;
-  let rafId = null;
+  let timerId = null;
 
   // ChatGPT 페이지 스타일과 우리 UI 스타일이 서로 섞이지 않도록,
   // 별도의 격리된 공간(Shadow DOM)을 만들어서 그 안에만 그림을 그립니다.
@@ -103,7 +132,8 @@ if (!window.__cgptTutorialInjected) {
       }
       .tt {
         position: fixed;
-        max-width: 260px;
+        box-sizing: border-box;
+        width: min(260px, calc(100vw - 16px));
         background: #202123;
         color: #fff;
         padding: 14px 16px;
@@ -159,8 +189,20 @@ if (!window.__cgptTutorialInjected) {
   const prevBtn = shadow.getElementById("prev");
   const nextBtn = shadow.getElementById("next");
 
+  // 대상을 못 찾았을 때, 설명창을 화면 중앙에 띄웁니다. (화살표/테두리는 숨김)
+  // 대상이 없어도 Next/Back 버튼이 사라지지 않아 진행이 막히지 않습니다.
+  function positionFallback() {
+    tt.style.top = "50%";
+    tt.style.left = "50%";
+    tt.style.transform = "translate(-50%, -50%)";
+    arrow.style.display = "none";
+  }
+
   // 대상 버튼의 화면 좌표를 기준으로 화살표 + 설명 박스 위치를 다시 계산합니다.
   function positionOverlay(rect) {
+    tt.style.transform = "";
+    arrow.style.display = "block";
+
     const pad = 4;
     hl.style.top = rect.top - pad + "px";
     hl.style.left = rect.left - pad + "px";
@@ -184,8 +226,9 @@ if (!window.__cgptTutorialInjected) {
       placeBelow = true;
     }
 
+    const maxLeft = Math.max(8, window.innerWidth - ttW - 8);
     let left = rect.left + rect.width / 2 - ttW / 2;
-    left = Math.min(Math.max(left, 8), window.innerWidth - ttW - 8);
+    left = Math.min(Math.max(left, 8), maxLeft);
 
     tt.style.top = top + "px";
     tt.style.left = left + "px";
@@ -207,7 +250,7 @@ if (!window.__cgptTutorialInjected) {
   }
 
   function finishTutorial() {
-    cancelAnimationFrame(rafId);
+    clearTimeout(timerId);
     host.remove();
   }
 
@@ -227,20 +270,21 @@ if (!window.__cgptTutorialInjected) {
     }
   });
 
-  // 매 프레임마다 대상 버튼을 다시 찾아서 위치를 갱신합니다.
-  // 스크롤/창 크기 변경/화면 재배치가 일어나도 항상 정확한 위치를 따라갑니다.
+  // 0.1초마다 대상 버튼을 다시 찾아서 위치를 갱신합니다.
+  // 스크롤/창 크기 변경을 따라가기에 충분하면서, 매 프레임 검색보다 훨씬 가볍습니다.
   function tick() {
     const step = STEPS[currentStepIndex];
     const target = step.find();
+    // 설명창(문구 + Next/Back 버튼)은 항상 보이게 유지합니다.
+    tt.style.display = "block";
     if (target) {
       hl.style.display = "block";
-      tt.style.display = "block";
       positionOverlay(target.getBoundingClientRect());
     } else {
       hl.style.display = "none";
-      tt.style.display = "none";
+      positionFallback();
     }
-    rafId = requestAnimationFrame(tick);
+    timerId = setTimeout(tick, 100);
   }
 
   renderStep();
