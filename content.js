@@ -100,11 +100,23 @@ if (!window.__cgptTutorialInjected) {
     },
     {
       find: findHistoryItemOptionsButton,
-      text: "Hover over a chat and click the three-dot icon on the right."
+      text: "Hover over a chat and click the three-dot icon on the right.",
+      // 점 3개를 눌러 메뉴가 실제로 열리면(우리 오버레이가 메뉴를 감지하면) 자동으로 다음 단계로 넘어갑니다.
+      advanceWhen: () => !!findHistoryOptionsMenu()
     },
     {
       find: findHistoryOptionsMenu,
-      text: "From here, you can pin a chat or rename its title."
+      text: "From here, you can pin a chat or rename its title.",
+      // 메뉴가 아직 안 열려 있으면 중앙에 뜨지 않고, 숨은 채로 메뉴가 열리기를 기다립니다.
+      waitWhenMissing: true,
+      // 메뉴가 열려 있다가 닫히면(아무 곳이나 클릭 등) 자동으로 다음 단계로 넘어갑니다.
+      // ChatGPT 메뉴가 열려 있는 동안은 바깥 클릭을 메뉴 닫기에 먼저 써버려서,
+      // Next 버튼 첫 클릭이 전달되지 않는 문제를 이렇게 해결합니다.
+      advanceWhen: () => {
+        const open = !!findHistoryOptionsMenu();
+        if (open) menuWasOpenInStep = true;
+        return menuWasOpenInStep && !open;
+      }
     },
     {
       find: () => queryFirstVisible(['a[href^="/images"]']),
@@ -114,6 +126,8 @@ if (!window.__cgptTutorialInjected) {
 
   let currentStepIndex = 0;
   let timerId = null;
+  // 현재 단계에서 메뉴가 한 번이라도 열렸는지 기억합니다. (단계가 바뀌면 초기화)
+  let menuWasOpenInStep = false;
 
   // ChatGPT 페이지 스타일과 우리 UI 스타일이 서로 섞이지 않도록,
   // 별도의 격리된 공간(Shadow DOM)을 만들어서 그 안에만 그림을 그립니다.
@@ -242,6 +256,7 @@ if (!window.__cgptTutorialInjected) {
 
   // [확인 버튼 없이] 현재 단계 내용을 화면 문구에 반영합니다.
   function renderStep() {
+    menuWasOpenInStep = false;
     const step = STEPS[currentStepIndex];
     textEl.textContent = step.text;
     indicatorEl.textContent = `${currentStepIndex + 1} / ${STEPS.length}`;
@@ -273,14 +288,25 @@ if (!window.__cgptTutorialInjected) {
   // 0.1초마다 대상 버튼을 다시 찾아서 위치를 갱신합니다.
   // 스크롤/창 크기 변경을 따라가기에 충분하면서, 매 프레임 검색보다 훨씬 가볍습니다.
   function tick() {
-    const step = STEPS[currentStepIndex];
+    let step = STEPS[currentStepIndex];
+    // 이 단계에 자동 진행 조건이 있고 그 조건이 충족되면(예: 메뉴가 열림), 다음 단계로 넘어갑니다.
+    if (step.advanceWhen && step.advanceWhen() && currentStepIndex < STEPS.length - 1) {
+      currentStepIndex++;
+      renderStep();
+      step = STEPS[currentStepIndex];
+    }
     const target = step.find();
-    // 설명창(문구 + Next/Back 버튼)은 항상 보이게 유지합니다.
-    tt.style.display = "block";
     if (target) {
+      tt.style.display = "block";
       hl.style.display = "block";
       positionOverlay(target.getBoundingClientRect());
+    } else if (step.waitWhenMissing) {
+      // 대상이 나타날 때까지 설명창을 숨기고 기다립니다. (예: 5단계 — 메뉴가 열릴 때까지)
+      tt.style.display = "none";
+      hl.style.display = "none";
     } else {
+      // 설명창(문구 + Next/Back 버튼)은 유지하고 중앙에 띄웁니다.
+      tt.style.display = "block";
       hl.style.display = "none";
       positionFallback();
     }
