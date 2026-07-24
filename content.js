@@ -498,6 +498,10 @@ if (!window.__cgptTutorialInjected) {
   const controlsEl = shadow.getElementById("controls");
   const sectionBtns = Array.from(sectionsEl.querySelectorAll(".section-btn"));
 
+  // 저장된 완료 여부를 확인하는 동안 빈 말풍선이 잠깐 보이지 않도록 숨겨둡니다.
+  tt.style.display = "none";
+  hl.style.display = "none";
+
   // 대상을 못 찾았을 때, 설명창을 화면 중앙에 띄웁니다. (화살표/테두리는 숨김)
   // 대상이 없어도 Next/Back 버튼이 사라지지 않아 진행이 막히지 않습니다.
   function positionFallback() {
@@ -565,7 +569,10 @@ if (!window.__cgptTutorialInjected) {
   function finishTutorial() {
     finished = true;
     clearTimeout(timerId);
-    host.remove();
+    // 지우는 대신 숨겨둡니다. (확장 아이콘 클릭으로 다시 열 수 있도록)
+    host.style.display = "none";
+    // 다음 방문부터는 자동으로 뜨지 않도록 완료 여부를 저장합니다.
+    chrome.storage.local.set({ tutorialDone: true });
   }
 
   // 섹션 선택 화면을 중앙에 보여줍니다. (완료한 섹션에는 ✓ 표시)
@@ -733,6 +740,26 @@ if (!window.__cgptTutorialInjected) {
     timerId = setTimeout(tick, 100);
   }
 
-  showMenu();
-  tick();
+  // 확장 아이콘을 클릭하면 가이드를 다시 엽니다. (background.js가 신호를 보냄)
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === "restart-tutorial") {
+      finished = false;
+      clearTimeout(timerId); // 이미 돌고 있던 갱신 루프가 있으면 멈추고 새로 시작 (중복 방지)
+      host.style.display = "";
+      showMenu();
+      tick();
+    }
+  });
+
+  // 처음 방문일 때만 자동으로 가이드를 띄웁니다.
+  // (완료했거나 ×로 건너뛴 적이 있으면, 확장 아이콘을 눌러야 다시 열립니다)
+  chrome.storage.local.get("tutorialDone", (res) => {
+    if (res && res.tutorialDone) {
+      finished = true;
+      host.style.display = "none";
+    } else {
+      showMenu();
+      tick();
+    }
+  });
 }
