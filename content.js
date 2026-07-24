@@ -2,8 +2,23 @@
 if (!window.__cgptTutorialInjected) {
   window.__cgptTutorialInjected = true;
 
+  // 같은 tick(한 번의 updateOverlay 호출) 안에서 같은 요소를 여러 번 검사하는 걸 피하기 위한 캐시입니다.
+  // find/advanceWhen/waitHint가 각각 겹치는 DOM 조회를 하므로, elementFromPoint(강제 리플로우)를
+  // 요소당 한 번만 하도록 결과를 재사용합니다. 매 tick 새 Map으로 교체돼 이전 것은 회수됩니다.
+  let visCache = null;
+
   // 요소가 실제로 화면(뷰포트) 안에 보이는지 확인합니다.
   function isVisibleInViewport(el) {
+    if (visCache) {
+      const cached = visCache.get(el);
+      if (cached !== undefined) return cached;
+    }
+    const result = computeVisibleInViewport(el);
+    if (visCache) visCache.set(el, result);
+    return result;
+  }
+
+  function computeVisibleInViewport(el) {
     const rect = el.getBoundingClientRect();
     const inViewport =
       rect.width > 0 &&
@@ -150,13 +165,41 @@ if (!window.__cgptTutorialInjected) {
     ]);
   }
 
+  // 사이드바 링크 finder들. 같은 선택자를 여러 단계의 find와 waitHint에서 공유합니다.
+  function findNewChatLink() {
+    return queryFirstVisible(['a[data-sidebar-item="true"][href="/"]', 'a[href="/"]']);
+  }
+  function findImagesLink() {
+    return queryFirstVisible(['a[href^="/images"]']);
+  }
+  function findLibraryLink() {
+    return queryFirstVisible(['a[href^="/library"]']);
+  }
+  function findProjectsLink() {
+    return queryFirstVisible(['a[href^="/projects"]', '[data-testid="sidebar-item-projects"]']);
+  }
+  function findPluginsLink() {
+    return queryFirstVisible(['a[href^="/plugins"]', 'a[href^="/apps"]', '[data-testid="sidebar-item-plugins"]']);
+  }
+
+  // 해당 페이지에 있을 때만, 검색창 옆 New 버튼(없으면 검색창)을 가리킵니다.
+  function findNewButtonOnPage(prefix) {
+    if (!location.pathname.startsWith(prefix)) return null;
+    return findButtonRightOfSearch() || queryFirstVisible(['input[placeholder*="Search" i]']);
+  }
+
+  // 설정 섹션에서 창이 닫혔을 때 다시 여는 길(메뉴의 Settings 항목 → 없으면 계정 버튼)을 가리킵니다.
+  function settingsReentryHint() {
+    return findSettingsMenuItem() || findAccountButton();
+  }
+
   // 튜토리얼을 3개 섹션으로 나눕니다. 시작할 때 원하는 섹션을 골라 진행합니다.
   // 각 단계 — find: 가리킬 요소를 찾는 함수 / text: 설명 문구
   const SECTIONS = [
     { title: "Basics — chat, history, new chat", steps: [
     {
       // 시작 화면이 아니면 먼저 New chat으로 돌아가게 안내합니다. (이미 시작 화면이면 자동으로 건너뜀)
-      find: () => queryFirstVisible(['a[data-sidebar-item="true"][href="/"]', 'a[href="/"]']),
+      find: findNewChatLink,
       text: "First, click New chat to go to the start screen.",
       advanceWhen: () => location.pathname === "/"
     },
@@ -171,7 +214,7 @@ if (!window.__cgptTutorialInjected) {
       text: "Type what you want help with in your own words. When you're ready, select the arrow to send it.",
       // 시작 화면이 아니라 입력창이 없으면, New chat 옆에 점 배지를 띄우고 기다립니다.
       waitWhenMissing: true,
-      waitHint: () => queryFirstVisible(['a[data-sidebar-item="true"][href="/"]', 'a[href="/"]']),
+      waitHint: findNewChatLink,
       noBack: true
     },
     {
@@ -211,14 +254,14 @@ if (!window.__cgptTutorialInjected) {
       }
     },
     {
-      find: () => queryFirstVisible(['a[data-sidebar-item="true"][href="/"]', 'a[href="/"]']),
+      find: findNewChatLink,
       text: "Start a new chat when you want to switch to a different topic."
     }
     ] },
     { title: "Explore — Images, Library, Projects", steps: [
     {
       // 사이드바 Images 클릭 → 페이지 주소가 /images가 되면 자동 진행
-      find: () => queryFirstVisible(['a[href^="/images"]']),
+      find: findImagesLink,
       text: "Click Images in the sidebar to open it.",
       advanceWhen: () => location.pathname.startsWith("/images"),
       // Next를 누르면 페이지 안 설명(다음 단계)을 건너뛰고 그다음 항목으로 갑니다.
@@ -241,11 +284,11 @@ if (!window.__cgptTutorialInjected) {
       text: "Describe the image you want to create. You can include the subject, style, colors, and size.",
       waitWhenMissing: true,
       // 기다리는 동안 사이드바 Images 옆에 점 배지를 표시합니다.
-      waitHint: () => queryFirstVisible(['a[href^="/images"]']),
+      waitHint: findImagesLink,
       noBack: true
     },
     {
-      find: () => queryFirstVisible(['a[href^="/library"]']),
+      find: findLibraryLink,
       text: "Next, click Library in the sidebar.",
       advanceWhen: () => location.pathname.startsWith("/library"),
       nextJump: 2,
@@ -254,17 +297,14 @@ if (!window.__cgptTutorialInjected) {
     },
     {
       // Library 페이지의 New 버튼 (못 찾으면 검색창으로 대체)
-      find: () => {
-        if (!location.pathname.startsWith("/library")) return null;
-        return findButtonRightOfSearch() || queryFirstVisible(['input[placeholder*="Search" i]']);
-      },
+      find: () => findNewButtonOnPage("/library"),
       text: "Files you upload or create are saved here. Click New to add files, or use Search to find them.",
       waitWhenMissing: true,
-      waitHint: () => queryFirstVisible(['a[href^="/library"]']),
+      waitHint: findLibraryLink,
       noBack: true
     },
     {
-      find: () => queryFirstVisible(['a[href^="/projects"]', '[data-testid="sidebar-item-projects"]']),
+      find: findProjectsLink,
       text: "Next, click Projects in the sidebar.",
       advanceWhen: () => location.pathname.startsWith("/projects"),
       nextJump: 2,
@@ -272,17 +312,14 @@ if (!window.__cgptTutorialInjected) {
     },
     {
       // Projects 페이지의 New 버튼 (못 찾으면 검색창으로 대체)
-      find: () => {
-        if (!location.pathname.startsWith("/projects")) return null;
-        return findButtonRightOfSearch() || queryFirstVisible(['input[placeholder*="Search" i]']);
-      },
+      find: () => findNewButtonOnPage("/projects"),
       text: "Click New to create a project that keeps chats, files, and instructions for one goal together.",
       waitWhenMissing: true,
-      waitHint: () => queryFirstVisible(['a[href^="/projects"]', '[data-testid="sidebar-item-projects"]']),
+      waitHint: findProjectsLink,
       noBack: true
     },
     {
-      find: () => queryFirstVisible(['a[href^="/plugins"]', 'a[href^="/apps"]', '[data-testid="sidebar-item-plugins"]']),
+      find: findPluginsLink,
       text: "Optional: click Plugins in the sidebar.",
       advanceWhen: () => location.pathname.startsWith("/plugins") || location.pathname.startsWith("/apps"),
       nextJump: 2,
@@ -296,7 +333,7 @@ if (!window.__cgptTutorialInjected) {
       },
       text: "Search for tools you want to add. Review what a plugin can access before connecting it.",
       waitWhenMissing: true,
-      waitHint: () => queryFirstVisible(['a[href^="/plugins"]', 'a[href^="/apps"]', '[data-testid="sidebar-item-plugins"]']),
+      waitHint: findPluginsLink,
       noBack: true
     },
     {
@@ -338,7 +375,7 @@ if (!window.__cgptTutorialInjected) {
       waitWhenMissing: true,
       // 설정 창이 닫혀 있으면: 계정 메뉴가 열려 있으면 Settings 항목 옆에(클릭 유도),
       // 아니면 계정 버튼 옆에 점 배지를 표시해 다시 여는 길을 안내합니다.
-      waitHint: () => findSettingsMenuItem() || findAccountButton(),
+      waitHint: settingsReentryHint,
       // 직전 단계는 "설정 창이 열리면 자동 진행" 조건이 이미 충족된 상태라,
       // Back으로 돌아가도 즉시 다시 이 단계로 튕겨 돌아옵니다. 그래서 Back을 잠급니다.
       noBack: true
@@ -351,7 +388,7 @@ if (!window.__cgptTutorialInjected) {
       ]),
       text: "Use Data controls to choose how your conversations are used, export your data, or delete your account.",
       waitWhenMissing: true,
-      waitHint: () => findSettingsMenuItem() || findAccountButton()
+      waitHint: settingsReentryHint
     }
     ] }
   ];
@@ -633,19 +670,26 @@ if (!window.__cgptTutorialInjected) {
     btn.addEventListener("click", () => startSection(Number(btn.dataset.section)));
   }
 
+  // 지정한 칸 수만큼 단계를 이동합니다. 끝을 넘어가면 섹션을 완료 처리합니다.
+  // 이동했으면 true, 완료됐으면 false를 반환합니다. (Next/Back/자동진행/클릭 감지가 공유)
+  function goToStep(by) {
+    if (currentStepIndex + by <= STEPS.length - 1) {
+      currentStepIndex += by;
+      renderStep();
+      return true;
+    }
+    completeSection();
+    return false;
+  }
+
   nextBtn.addEventListener("click", () => {
     if (mode === "done") {
       finishTutorial();
       return;
     }
     // nextJump가 있는 단계(사이드바 클릭 안내)는 Next가 "이 페이지 건너뛰기"로 동작합니다.
-    const jump = STEPS[currentStepIndex].nextJump || 1;
-    if (currentStepIndex + jump <= STEPS.length - 1) {
-      currentStepIndex += jump;
-      renderStep();
+    if (goToStep(STEPS[currentStepIndex].nextJump || 1)) {
       updateOverlay(); // 다음 tick(최대 0.1초)을 기다리지 않고 즉시 새 위치로 이동
-    } else {
-      completeSection();
     }
   });
 
@@ -661,6 +705,11 @@ if (!window.__cgptTutorialInjected) {
       updateOverlay();
     }
   });
+
+  // 현재 단계에서 한 칸 앞으로 진행합니다. (클릭 감지·자동 진행이 공유하는 헬퍼)
+  function advanceOne() {
+    goToStep(1);
+  }
 
   // 우리 말풍선을 클릭했을 때 그 클릭이 ChatGPT 페이지에도 전달되면,
   // 열려있는 메뉴/설정 창이 "바깥 클릭"으로 오해하고 닫혀버립니다. 그래서 전달을 차단합니다.
@@ -678,12 +727,7 @@ if (!window.__cgptTutorialInjected) {
     if (!target) return;
     const r = target.getBoundingClientRect();
     if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-      if (currentStepIndex < STEPS.length - 1) {
-        currentStepIndex++;
-        renderStep();
-      } else {
-        completeSection();
-      }
+      advanceOne();
     }
   }, true);
 
@@ -691,18 +735,14 @@ if (!window.__cgptTutorialInjected) {
   function updateOverlay() {
     // 섹션 선택 화면이나 완료 화면에서는 위치 갱신이 필요 없습니다.
     if (mode !== "steps") return;
+    // 이 tick 동안의 가시성 검사 결과를 캐시할 새 Map을 준비합니다. (이전 tick 것은 회수됨)
+    visCache = new Map();
     let step = STEPS[currentStepIndex];
     // 이 단계에 자동 진행 조건이 있고 그 조건이 충족되면(예: 메뉴가 열림), 다음 단계로 넘어갑니다.
     // 마지막 단계라면 튜토리얼을 종료합니다.
     if (step.advanceWhen && step.advanceWhen()) {
-      if (currentStepIndex < STEPS.length - 1) {
-        currentStepIndex++;
-        renderStep();
-        step = STEPS[currentStepIndex];
-      } else {
-        completeSection();
-        return;
-      }
+      if (goToStep(1)) step = STEPS[currentStepIndex];
+      else return;
     }
     const target = step.find();
     if (target) {
